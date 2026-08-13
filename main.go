@@ -272,14 +272,22 @@ func main() {
 
 	writer := csv.NewWriter(file)
 
-	writer.Write(headers)
+	if err := writer.Write(headers); err != nil {
+		fmt.Println(err)
+		return
+	}
 
 	for batch := range res {
 		for _, row := range batch {
 			writer.Write(row)
 		}
 	}
+
 	writer.Flush()
+	if err := writer.Error(); err != nil {
+		fmt.Println(err)
+		return
+	}
 
 	fmt.Println("generated", numRecords, "records in", time.Since(start))
 }

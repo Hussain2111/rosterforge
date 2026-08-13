@@ -113,6 +113,9 @@ func generateVal(faker *gofakeit.Faker, col ColumnInfo) string {
             return faker.CurrencyShort()
         case "Gender":
             g := faker.Gender()
+            if g == "" {
+                return ""
+            }
             return strings.ToUpper(g[:1]) + g[1:]
         case "Job Title":
             return faker.JobTitle()

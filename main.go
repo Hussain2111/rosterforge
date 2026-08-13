@@ -214,7 +214,7 @@ func main() {
 		return
 	}
 
-	res := make(chan []string)
+	res := make(chan []string, 10000)
     jobs := make(chan int )
 
     var wg sync.WaitGroup

@@ -36,12 +36,6 @@ var orgLevel3 = []string{
     "Engineering", "Sales", "Marketing", "Finance",
     "Operations", "Human Resources", "Legal", "IT",
 }
-var orgLevel4 = []string{
-    "Product Engineering", "Platform Engineering", "Field Sales", "Customer Success",
-    "Brand Marketing", "Corporate Finance", "Global Operations", "Talent Acquisition",
-    "Corporate Legal", "IT Infrastructure",
-}
-
 // orgLevel3Children constrains Organization Level 4 to a valid child of the
 // row's own Organization Level 3, so "Legal" never pairs with "Field Sales".
 var orgLevel3Children = map[string][]string{
@@ -193,7 +187,7 @@ func generateVal(faker *gofakeit.Faker, col ColumnInfo, rowID int) string {
 		case "Organization Level 3":
     		return randomFrom(faker, orgLevel3)
 		case "Organization Level 4":
-    		return randomFrom(faker, orgLevel4)
+    		return "" // filled in by applyDependencies from orgLevel3Children[Level 3]
 		case "Organization Level 5":
     		return randomFrom(faker, orgLevel5)
 		case "Organization Level 6":

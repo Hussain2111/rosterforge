@@ -181,12 +181,22 @@ func generateVal(faker *gofakeit.Faker, col ColumnInfo) string {
     }
 }
 
-func doWork(id int, jobs <-chan int, results chan<- []string, wg *sync.WaitGroup, cols []ColumnInfo) {
+const batchSize = 10000
+
+func doWork(id int, jobs <-chan int, results chan<- [][]string, wg *sync.WaitGroup, cols []ColumnInfo) {
     defer wg.Done()
 	faker := gofakeit.New(uint64(id))
-    for range jobs {
-        results <- generateRow(faker, cols)
-    }
+    batch := make([][]string, 0, batchSize)
+	for range jobs {
+		batch = append(batch, generateRow(faker, cols))
+		if len(batch) == batchSize {
+			results <- batch
+			batch = make([][]string, 0, batchSize)
+		}
+	}
+	if len(batch) > 0 {
+		results <- batch
+	}
 }
  
 func generateRow(faker *gofakeit.Faker, cols []ColumnInfo) []string {
@@ -214,7 +224,7 @@ func main() {
 		return
 	}
 
-	res := make(chan []string, 10000)
+	res := make(chan [][]string, runtime.NumCPU())
     jobs := make(chan int )
 
     var wg sync.WaitGroup
@@ -256,8 +266,10 @@ func main() {
 
 	writer.Write(headers)
 
-	for row := range res {
-		writer.Write(row)
+	for batch := range res {
+		for _, row := range batch {
+			writer.Write(row)
+		}
 	}
 	writer.Flush()
 

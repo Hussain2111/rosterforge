@@ -135,6 +135,36 @@ going meaningfully faster than 8.36s would mean parallelizing the write itself
 (sharded output files, a lock-free/partitioned writer) or changing the output
 format, not tuning the channel further.
 
+## Value Ranging
+
+Early on, every `IsDate` column used unranged `faker.Date()` (year 1–2100), every
+`IsInteger` column used `faker.Number(0, 100)`, and every `IsDouble` column used
+`faker.Float64Range(0, 100000)` — type-correct, not domain-plausible. That
+produced 8-year-old birth dates, hire dates decades before the company plausibly
+existed, and an hourly pay rate of $86,510.82. Each column now gets its own bounds:
+
+- **Dates** (`Date of Birth`, `Hire Date`, `Termination Date`, `Seniority Date`,
+  `Current Job Title/Level Start Date`) use `faker.DateRange(start, end)` with a
+  window sized to what that date means — DOB within the last 70–18 years (adult
+  ages), hire/seniority/termination within the last 30 years, current job
+  title/level start within the last 15 years.
+- **Age** ranges 18–65 instead of 0–100.
+- **Numerics** each get bounds appropriate to their meaning: hourly pay $15–150,
+  bonus $0–50,000, equity awards $0–200,000, unvested equity $0–500,000,
+  compa-ratio 0.70–1.30 (it's a ratio, not a currency amount — the original shared
+  range put it in the tens of thousands), company tenure 0–30 years,
+  position/level tenure 0–15 years.
+
+None of these ranges are constrained by *other* columns on the same row — a
+Termination Date can still land before its row's Hire Date, and Age isn't derived
+from Date of Birth. That's intentional scoping: ranging a column only needs that
+column's own meaning, while making siblings agree needs the row, which is a
+different (harder) piece of work than this pass covers.
+
+Verified against a 200k-row scan: every date column's min/max fell inside its
+intended window, every numeric column's min/max fell inside its intended bounds,
+and Employee ID (see below) was 100% unique with zero full-row duplicates.
+
 ## Trade-offs
 
 ### Schema-specific mapping
@@ -175,17 +205,26 @@ reproducibility is ever needed (e.g. a regression-testing fixture), the fix is t
 seed per-row from the row index itself, decoupling the random stream from
 scheduling.
 
-### The Employee ID collision decision
-`Employee ID` and `Current Supervisor ID` are `faker.Numerify("########")` — 8
-random digits, independently drawn per row, from a flat 10^8-value space. At
-200k rows this produced ~215 duplicate Employee IDs, matching the birthday-paradox
+### The Employee ID collision decision — resolved, not just documented
+`Employee ID` and `Current Supervisor ID` both started as `faker.Numerify("########")`
+— 8 random digits, independently drawn per row, from a flat 10^8-value space. At
+200k rows that produced ~215 duplicate Employee IDs, matching the birthday-paradox
 estimate (n²/2N ≈ 200); at the full 2M-row scale, the same math puts duplicates in
-the low tens of thousands. This is a known, accepted trade-off, not an oversight:
-pure random digits need zero cross-worker coordination, while guaranteed
-uniqueness (a monotonic counter, or a seen-set) needs shared mutable state across
-workers — exactly the kind of contention the channel work above just eliminated.
-For synthetic data where "looks like a real ID" matters more than strict
-uniqueness, the collision rate was judged acceptable. If uniqueness becomes a hard
-requirement, a per-worker monotonic counter (offset by worker ID, e.g.
-`id*ceil(numRecords/NumCPU()) + localCounter`) would guarantee it without any
-locking.
+the low tens of thousands.
+
+This was initially logged as an accepted trade-off, on the reasoning that
+guaranteed uniqueness needs either a wider ID space (which only reduces collision
+probability, never eliminates it) or shared mutable state across workers (a
+monotonic counter with locking — reintroducing exactly the contention the
+channel work eliminated). But there was a third option that needed neither: **the
+row index itself.** Each row already gets a globally unique `int` handed out
+exactly once by the `jobs` channel (workers pull from a shared source, never
+duplicate work). `Employee ID` now formats that index directly
+(`fmt.Sprintf("%08d", rowID+1)`), which required threading the row index down
+through `doWork` → `generateRow` → `generateVal` (previously `doWork` discarded
+it with `for range jobs`). Verified at 200k rows: 200,000 distinct Employee IDs,
+zero collisions — the row-index approach is a bijection, so this holds at any
+scale, not just the tested one, and needs no locking to prove it.
+
+`Current Supervisor ID` deliberately stays on `faker.Numerify("########")` —
+its duplicates are correct output, not a bug: many employees share one supervisor.

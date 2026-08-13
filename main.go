@@ -95,15 +95,48 @@ type ColumnInfo struct {
 		IsInteger string `json:"IsInteger"`
 	}
 
-func generateVal(faker *gofakeit.Faker, col ColumnInfo) string {
+func yearsAgo(years int) time.Time {
+    return time.Now().AddDate(-years, 0, 0)
+}
+
+func generateVal(faker *gofakeit.Faker, col ColumnInfo, rowID int) string {
     if col.IsDate == "1" {
-        return faker.Date().Format("01/02/2006")
+        switch col.ExcelColumnName {
+        case "Date of Birth":
+            return faker.DateRange(yearsAgo(70), yearsAgo(18)).Format("01/02/2006")
+        case "Hire Date", "Seniority Date", "Termination Date":
+            return faker.DateRange(yearsAgo(30), time.Now()).Format("01/02/2006")
+        case "Current Job Title Start Date", "Current Job Level Start Date":
+            return faker.DateRange(yearsAgo(15), time.Now()).Format("01/02/2006")
+        default:
+            return faker.Date().Format("01/02/2006")
+        }
     }
     if col.IsInteger == "1" {
+        if col.ExcelColumnName == "Age" {
+            return strconv.Itoa(faker.Number(18, 65))
+        }
         return strconv.Itoa(faker.Number(0, 100))
     }
     if col.IsDouble == "1" {
-        return fmt.Sprintf("%.2f", faker.Float64Range(0, 100000))
+        switch col.ExcelColumnName {
+        case "Base Rate of Pay (per Hour)":
+            return fmt.Sprintf("%.2f", faker.Float64Range(15, 150))
+        case "Bonus (Annual Amount)":
+            return fmt.Sprintf("%.2f", faker.Float64Range(0, 50000))
+        case "Equity Awards (Annual Value)":
+            return fmt.Sprintf("%.2f", faker.Float64Range(0, 200000))
+        case "Unvested Equity Amount":
+            return fmt.Sprintf("%.2f", faker.Float64Range(0, 500000))
+        case "Compa-ratio":
+            return fmt.Sprintf("%.2f", faker.Float64Range(0.70, 1.30))
+        case "TimeInCompany":
+            return fmt.Sprintf("%.2f", faker.Float64Range(0, 30))
+        case "TimeInPosition", "TimeInLevel":
+            return fmt.Sprintf("%.2f", faker.Float64Range(0, 15))
+        default:
+            return fmt.Sprintf("%.2f", faker.Float64Range(0, 100000))
+        }
     }
 
     switch col.DataType {
@@ -165,7 +198,9 @@ func generateVal(faker *gofakeit.Faker, col ColumnInfo) string {
     		return randomFrom(faker, rehiredValues)
 		case "Pay Basis (Hourly / Salary)":
     		return randomFrom(faker, payBasisValues)
-		case "Employee ID", "Current Supervisor ID":
+		case "Employee ID":
+    		return fmt.Sprintf("%08d", rowID+1)
+		case "Current Supervisor ID":
     		return faker.Numerify("########")
 		case "Job Level":
     		return randomFrom(faker, jobLevels)
@@ -190,8 +225,8 @@ func doWork(id int, jobs <-chan int, results chan<- [][]string, wg *sync.WaitGro
     defer wg.Done()
 	faker := gofakeit.New(uint64(id))
     batch := make([][]string, 0, batchSize)
-	for range jobs {
-		batch = append(batch, generateRow(faker, cols))
+	for rowID := range jobs {
+		batch = append(batch, generateRow(faker, cols, rowID))
 		if len(batch) == batchSize {
 			results <- batch
 			batch = make([][]string, 0, batchSize)
@@ -201,12 +236,12 @@ func doWork(id int, jobs <-chan int, results chan<- [][]string, wg *sync.WaitGro
 		results <- batch
 	}
 }
- 
-func generateRow(faker *gofakeit.Faker, cols []ColumnInfo) []string {
+
+func generateRow(faker *gofakeit.Faker, cols []ColumnInfo, rowID int) []string {
        vals := make([]string, 0, len(cols))
        for _, c := range cols {
            if skipColumn(c) { continue }
-           vals = append(vals, generateVal(faker, c))
+           vals = append(vals, generateVal(faker, c, rowID))
        }
        return vals
    }

@@ -231,7 +231,12 @@ func main() {
     jobs := make(chan int )
 
     var wg sync.WaitGroup
-	var numRecords int = 2000000
+	numRecords := 2000000
+	if len(os.Args) > 1 {
+		if n, err := strconv.Atoi(os.Args[1]); err == nil {
+			numRecords = n
+		}
+	}
 
     for i := range runtime.NumCPU() {
         wg.Add(1)

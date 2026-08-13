@@ -145,9 +145,11 @@ existed, and an hourly pay rate of $86,510.82. Each column now gets its own boun
 
 - **Dates** (`Date of Birth`, `Hire Date`, `Termination Date`, `Seniority Date`,
   `Current Job Title/Level Start Date`) use `faker.DateRange(start, end)` with a
-  window sized to what that date means — DOB within the last 70–18 years (adult
-  ages), hire/seniority/termination within the last 30 years, current job
-  title/level start within the last 15 years.
+  window sized to what that date means — DOB within the last 65–18 years (adult
+  ages, narrowed from an initial 70 so it lines up exactly with Age's own 18–65
+  range — see Cross-Column Consistency below for why that match matters),
+  hire/seniority/termination within the last 30 years, current job title/level
+  start within the last 15 years.
 - **Age** ranges 18–65 instead of 0–100.
 - **Numerics** each get bounds appropriate to their meaning: hourly pay $15–150,
   bonus $0–50,000, equity awards $0–200,000, unvested equity $0–500,000,
@@ -155,15 +157,64 @@ existed, and an hourly pay rate of $86,510.82. Each column now gets its own boun
   range put it in the tens of thousands), company tenure 0–30 years,
   position/level tenure 0–15 years.
 
-None of these ranges are constrained by *other* columns on the same row — a
-Termination Date can still land before its row's Hire Date, and Age isn't derived
-from Date of Birth. That's intentional scoping: ranging a column only needs that
-column's own meaning, while making siblings agree needs the row, which is a
-different (harder) piece of work than this pass covers.
+This pass only ranges each column against *its own* meaning — it doesn't make
+columns agree with each other (a Termination Date landing before its row's Hire
+Date was still possible after this alone). That's intentional scoping: ranging
+needs only the column, agreement needs the row. See Cross-Column Consistency
+below for the pass that closes that gap.
 
 Verified against a 200k-row scan: every date column's min/max fell inside its
 intended window, every numeric column's min/max fell inside its intended bounds,
 and Employee ID (see below) was 100% unique with zero full-row duplicates.
+
+## Cross-Column Consistency
+
+Ranging fixed each column against its own plausible bounds; it didn't make
+columns *agree* with each other. Four real dependencies exist in this schema:
+
+1. **`Active / Inactive Status` → `Termination Reason`, `Termination Date`.**
+   An Active row must carry a blank reason and blank date; an Inactive row
+   should carry a real one of each.
+2. **`Hire Date` before `Termination Date`.** Both were drawn from independent
+   windows, so a termination before its own hire date was possible.
+3. **`Age` consistent with `Date of Birth`.** Both were independently ranged
+   (Age 18–65, DOB 65–18-years-back), so they could disagree even though their
+   ranges matched.
+4. **`Organization Level 3` → `Organization Level 4` as a tree.** Level 3
+   (department) and Level 4 (sub-department) were sampled from two unrelated
+   flat pools, so "Legal" at Level 3 could pair with "Field Sales" at Level 4.
+
+`generateVal` stays pure and per-column — it still knows nothing about the rest
+of its row, and that didn't change. Instead, `generateRow` runs a second pass,
+`applyDependencies(faker, vals, idx)`, after the per-column loop has assembled
+the full row:
+
+```
+generateRow
+ ├─ per-column loop: vals[i] = generateVal(faker, cols[i], rowID)   // pure, unchanged
+ └─ applyDependencies(faker, vals, idx)                              // fixes fields in place
+     ├─ Active/Inactive → blank or backfill Termination Reason/Date
+     ├─ Termination Date re-rolled if it doesn't fall after Hire Date
+     ├─ Age overwritten with the exact age implied by Date of Birth
+     └─ Organization Level 4 re-rolled from orgLevel3Children[Level 3]
+```
+
+`idx` is a `map[string]int` from `ExcelColumnName` to its position in a
+generated row (built once per run by `columnIndex`, not per row), so
+`applyDependencies` can find `"Hire Date"` or `"Age"` by name regardless of
+what `skipColumn` dropped ahead of it. Every lookup is `ok`-guarded — a schema
+missing one of these columns just skips that fix instead of panicking, the same
+tolerance `skipColumn` already gives missing Custom Fields.
+
+Verified against a 200k-row scan: 0 Active rows with a non-blank Termination
+Reason or Date, 0 Inactive rows with a blank Termination Reason, 0 Hire-after-
+Termination orderings, 0 Age/DOB mismatches, 0 Organization Level 3/4 tree
+violations. Also unaffected: 200,001 lines, 0 full-row duplicates.
+
+**Known, deliberately deferred gap:** `Seniority Date` and `Current Job
+Title/Level Start Date` are not constrained to fall after `Hire Date`. Same
+category of dependency as #2 above, just not built yet — documented here
+rather than left as a silent gap; see Trade-offs.
 
 ## Trade-offs
 
@@ -185,6 +236,17 @@ layout will break against a 47-column file. Given this is synthetic test-data
 generation rather than a fixed production import target, dropping was judged the
 better default — but it's worth flagging if a downstream consumer needs the
 original column count.
+
+### Start dates not constrained to follow Hire Date
+`Seniority Date`, `Current Job Title Start Date`, and `Current Job Level Start
+Date` are ranged (Value Ranging) but not checked against `Hire Date`
+(Cross-Column Consistency) — a start date before its row's hire date is still
+possible. This is the same category of fix as Hire-before-Termination, just not
+built: `applyDependencies` covers the four dependencies that were explicitly
+scoped for this pass, and this wasn't one of them. Flagging it here rather than
+leaving it silently unaddressed — if it needs closing, it's three more
+`ok`-guarded blocks in `applyDependencies` following the same pattern as the
+Hire/Termination check.
 
 ### The buffering/batching result
 The 45% wall-clock improvement (15.10s → 8.36s) is real, but it would be easy to

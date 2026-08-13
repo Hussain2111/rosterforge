@@ -39,6 +39,20 @@ var orgLevel3 = []string{
 var orgLevel4 = []string{
     "Product Engineering", "Platform Engineering", "Field Sales", "Customer Success",
     "Brand Marketing", "Corporate Finance", "Global Operations", "Talent Acquisition",
+    "Corporate Legal", "IT Infrastructure",
+}
+
+// orgLevel3Children constrains Organization Level 4 to a valid child of the
+// row's own Organization Level 3, so "Legal" never pairs with "Field Sales".
+var orgLevel3Children = map[string][]string{
+    "Engineering":     {"Product Engineering", "Platform Engineering"},
+    "Sales":           {"Field Sales", "Customer Success"},
+    "Marketing":       {"Brand Marketing"},
+    "Finance":         {"Corporate Finance"},
+    "Operations":      {"Global Operations"},
+    "Human Resources": {"Talent Acquisition"},
+    "Legal":           {"Corporate Legal"},
+    "IT":              {"IT Infrastructure"},
 }
 var orgLevel5 = []string{"Pod 1", "Pod 2", "Pod 3", "Pod 4", "Pod 5"}
 var orgLevel6 = []string{"Squad 1", "Squad 2", "Squad 3", "Squad 4", "Squad 5"}
@@ -103,7 +117,7 @@ func generateVal(faker *gofakeit.Faker, col ColumnInfo, rowID int) string {
     if col.IsDate == "1" {
         switch col.ExcelColumnName {
         case "Date of Birth":
-            return faker.DateRange(yearsAgo(70), yearsAgo(18)).Format("01/02/2006")
+            return faker.DateRange(yearsAgo(65), yearsAgo(18)).Format("01/02/2006")
         case "Hire Date", "Seniority Date", "Termination Date":
             return faker.DateRange(yearsAgo(30), time.Now()).Format("01/02/2006")
         case "Current Job Title Start Date", "Current Job Level Start Date":
@@ -221,12 +235,12 @@ func generateVal(faker *gofakeit.Faker, col ColumnInfo, rowID int) string {
 
 const batchSize = 10000
 
-func doWork(id int, jobs <-chan int, results chan<- [][]string, wg *sync.WaitGroup, cols []ColumnInfo) {
+func doWork(id int, jobs <-chan int, results chan<- [][]string, wg *sync.WaitGroup, cols []ColumnInfo, idx map[string]int) {
     defer wg.Done()
 	faker := gofakeit.New(uint64(id))
     batch := make([][]string, 0, batchSize)
 	for rowID := range jobs {
-		batch = append(batch, generateRow(faker, cols, rowID))
+		batch = append(batch, generateRow(faker, cols, rowID, idx))
 		if len(batch) == batchSize {
 			results <- batch
 			batch = make([][]string, 0, batchSize)
@@ -237,12 +251,85 @@ func doWork(id int, jobs <-chan int, results chan<- [][]string, wg *sync.WaitGro
 	}
 }
 
-func generateRow(faker *gofakeit.Faker, cols []ColumnInfo, rowID int) []string {
+// columnIndex maps ExcelColumnName to its position in a generated row, using
+// the same skipColumn filtering as generateRow, so applyDependencies can find
+// a column by name without caring where it landed after Custom Fields were
+// dropped. Built once per run, not per row.
+func columnIndex(cols []ColumnInfo) map[string]int {
+    idx := make(map[string]int)
+    i := 0
+    for _, c := range cols {
+        if skipColumn(c) { continue }
+        idx[c.ExcelColumnName] = i
+        i++
+    }
+    return idx
+}
+
+// applyDependencies fixes up fields on an already-generated row that depend
+// on each other. generateVal stays pure and per-column; this is the one place
+// a row's fields are allowed to see each other. Every lookup is guarded by
+// `ok` so a schema that's missing one of these columns just skips that fix
+// instead of panicking - same tolerance skipColumn already gives missing
+// Custom Fields.
+func applyDependencies(faker *gofakeit.Faker, vals []string, idx map[string]int) {
+    // Active / Inactive Status -> Termination Reason, Termination Date
+    if si, ok := idx["Active / Inactive Status"]; ok {
+        active := vals[si] == "Active"
+        if ri, ok := idx["Termination Reason"]; ok {
+            if active {
+                vals[ri] = ""
+            } else if vals[ri] == "" {
+                vals[ri] = randomFrom(faker, terminationReasons[1:]) // skip the blank entry
+            }
+        }
+        if ti, ok := idx["Termination Date"]; ok && active {
+            vals[ti] = ""
+        }
+    }
+
+    // Hire Date must fall before Termination Date, when there is one
+    if hi, ok := idx["Hire Date"]; ok {
+        if ti, ok := idx["Termination Date"]; ok && vals[ti] != "" {
+            hire, hireErr := time.Parse("01/02/2006", vals[hi])
+            term, termErr := time.Parse("01/02/2006", vals[ti])
+            if hireErr == nil && termErr == nil && !term.After(hire) {
+                vals[ti] = faker.DateRange(hire.AddDate(0, 1, 0), time.Now()).Format("01/02/2006")
+            }
+        }
+    }
+
+    // Age must match Date of Birth
+    if ai, ok := idx["Age"]; ok {
+        if bi, ok := idx["Date of Birth"]; ok {
+            if dob, err := time.Parse("01/02/2006", vals[bi]); err == nil {
+                now := time.Now()
+                age := now.Year() - dob.Year()
+                if now.Month() < dob.Month() || (now.Month() == dob.Month() && now.Day() < dob.Day()) {
+                    age--
+                }
+                vals[ai] = strconv.Itoa(age)
+            }
+        }
+    }
+
+    // Organization Level 4 must be a valid child of Organization Level 3
+    if l3i, ok := idx["Organization Level 3"]; ok {
+        if l4i, ok := idx["Organization Level 4"]; ok {
+            if children, ok := orgLevel3Children[vals[l3i]]; ok {
+                vals[l4i] = randomFrom(faker, children)
+            }
+        }
+    }
+}
+
+func generateRow(faker *gofakeit.Faker, cols []ColumnInfo, rowID int, idx map[string]int) []string {
        vals := make([]string, 0, len(cols))
        for _, c := range cols {
            if skipColumn(c) { continue }
            vals = append(vals, generateVal(faker, c, rowID))
        }
+       applyDependencies(faker, vals, idx)
        return vals
    }
 
@@ -273,9 +360,10 @@ func main() {
 		}
 	}
 
+    idx := columnIndex(col)
     for i := range runtime.NumCPU() {
         wg.Add(1)
-        go doWork(i, jobs, res, &wg, col)
+        go doWork(i, jobs, res, &wg, col, idx)
     }
 
     go func() {
